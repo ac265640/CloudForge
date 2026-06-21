@@ -1,0 +1,357 @@
+import { useState, useEffect } from 'react'
+import Layout from '../components/Layout/Layout'
+import {
+  PlusCircle, Search, Server, Calendar,
+  DollarSign, ArrowRight, ShieldAlert, Activity, RefreshCw
+} from 'lucide-react'
+import { Link, useNavigate } from 'react-router-dom'
+import { listDeployments, nukeDeployments } from '../services/api'
+import toast from 'react-hot-toast'
+
+interface Deployment {
+  id: string
+  project_name: string
+  environment: string
+  region: string
+  resource_group_name: string
+  status: string
+  created_at: string
+  deployed_at: string | null
+  estimated_daily_cost_usd: number
+  expiry_date: string | null
+  github_pr_url: string | null
+  drift_detected: boolean
+}
+
+export default function Dashboard() {
+  const navigate = useNavigate()
+  const [deployments, setDeployments] = useState<Deployment[]>([])
+  const [loading, setLoading] = useState(true)
+  const [search, setSearch] = useState('')
+  const [envFilter, setEnvFilter] = useState('all')
+  const [statusFilter, setStatusFilter] = useState('all')
+
+  const fetchDeployments = async () => {
+    try {
+      const res = await listDeployments()
+      setDeployments(res.data)
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to fetch deployments'
+      toast.error(message)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleNuke = async (e: React.MouseEvent) => {
+    e.stopPropagation()
+    if (!window.confirm('Are you absolutely sure you want to NUKE (destroy) all non-production resources? This will immediately tear down all active development and staging environments.')) {
+      return
+    }
+
+    try {
+      toast.loading('Initiating emergency nuke sequence...', { id: 'nuke-toast' })
+      const res = await nukeDeployments()
+      toast.success(res.data.message || 'Emergency nuke sequence completed!', { id: 'nuke-toast' })
+      fetchDeployments()
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Nuke sequence failed'
+      toast.error(message, { id: 'nuke-toast' })
+    }
+  }
+
+  useEffect(() => {
+    fetchDeployments()
+    // Poll status every 5 seconds for running/queued tasks
+    const interval = setInterval(fetchDeployments, 5000)
+    return () => clearInterval(interval)
+  }, [])
+
+  // ── Budget Metrics ────────────────────────────────────────────────────────
+  const activeDeployments = deployments.filter((d) => d.status !== 'destroyed' && d.status !== 'rejected')
+  const totalDailyCost = activeDeployments.reduce((sum, d) => sum + d.estimated_daily_cost_usd, 0)
+  const monthlyProjectedCost = totalDailyCost * 30
+  const totalBudget = 200
+  const isBudgetWarning = monthlyProjectedCost > 150
+  const isBudgetCritical = monthlyProjectedCost > 180
+
+  // ── Filters ───────────────────────────────────────────────────────────────
+  const filtered = deployments.filter((d) => {
+    const matchesSearch = d.project_name.toLowerCase().includes(search.toLowerCase()) ||
+                          d.resource_group_name.toLowerCase().includes(search.toLowerCase())
+    const matchesEnv = envFilter === 'all' || d.environment === envFilter
+    const matchesStatus = statusFilter === 'all' || d.status === statusFilter
+    return matchesSearch && matchesEnv && matchesStatus
+  })
+
+  const getStatusBadge = (status: string) => {
+    switch (status) {
+      case 'success':
+        return <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Success</span>
+      case 'failed':
+        return <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-500/10 text-rose-400 border border-rose-500/20">Failed</span>
+      case 'running':
+        return (
+          <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-sky-500/10 text-sky-400 border border-sky-500/20 flex items-center gap-1.5 animate-pulse">
+            <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-ping" />
+            Running
+          </span>
+        )
+      case 'queued':
+        return <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/10 text-amber-400 border border-amber-500/20">Queued</span>
+      case 'pending_approval':
+        return <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-purple-500/10 text-purple-400 border border-purple-500/20">Pending Approval</span>
+      case 'pending_decommission_approval':
+        return <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-purple-950 text-purple-300 border border-purple-800/40">Pending Destroy Approval</span>
+      case 'decommissioning':
+        return (
+          <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/10 text-amber-400 border border-amber-500/20 flex items-center gap-1.5 animate-pulse">
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping" />
+            Decommissioning
+          </span>
+        )
+      case 'destroy_failed':
+        return <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-950 text-rose-400 border border-rose-800/40">Destroy Failed</span>
+      case 'rejected':
+        return <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-500/10 text-slate-400 border border-slate-500/20">Rejected</span>
+      case 'destroyed':
+        return <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-800 text-slate-400">Destroyed</span>
+      default:
+        return <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-700 text-slate-300">{status}</span>
+    }
+  }
+
+  const getEnvBadge = (env: string) => {
+    switch (env) {
+      case 'prod':
+        return <span className="text-xs px-2 py-0.5 rounded bg-rose-950/40 text-rose-400 border border-rose-800/30 uppercase font-mono">prod</span>
+      case 'staging':
+        return <span className="text-xs px-2 py-0.5 rounded bg-indigo-950/40 text-indigo-400 border border-indigo-800/30 uppercase font-mono">staging</span>
+      default:
+        return <span className="text-xs px-2 py-0.5 rounded bg-sky-950/40 text-sky-400 border border-sky-800/30 uppercase font-mono">dev</span>
+    }
+  }
+
+  return (
+    <Layout title="Dashboard" subtitle="Track and manage your self-service cloud deployments">
+      {/* ── Budget Tracker Banner ────────────────────────────────────────────── */}
+      <div className={`mb-6 rounded-2xl border p-5 bg-surface-card border-surface-border transition-all duration-300 ${
+        isBudgetCritical ? 'border-rose-500/30 bg-rose-950/5' : isBudgetWarning ? 'border-amber-500/30 bg-amber-950/5' : ''
+      }`}>
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <DollarSign size={18} className={isBudgetCritical ? 'text-rose-400' : isBudgetWarning ? 'text-amber-400' : 'text-brand-400'} />
+              <h3 className="font-semibold text-white">Azure Platform Budget</h3>
+            </div>
+            <p className="text-xs text-slate-400 max-w-xl">
+              Calculated from active provisioned services ($200.00 credits limit).
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-6 text-left shrink-0">
+            <div>
+              <p className="text-slate-500 text-[10px] uppercase font-semibold tracking-wider">Active Cost/Day</p>
+              <p className="text-lg font-bold text-white">${totalDailyCost.toFixed(2)}</p>
+            </div>
+            <div>
+              <p className="text-slate-500 text-[10px] uppercase font-semibold tracking-wider">Projected/Month</p>
+              <p className={`text-lg font-bold ${isBudgetCritical ? 'text-rose-400' : isBudgetWarning ? 'text-amber-400' : 'text-white'}`}>
+                ${monthlyProjectedCost.toFixed(2)}
+              </p>
+            </div>
+            <div className="col-span-2 md:col-span-1">
+              <p className="text-slate-500 text-[10px] uppercase font-semibold tracking-wider">Credits Left</p>
+              <p className="text-lg font-bold text-brand-400">${Math.max(totalBudget - monthlyProjectedCost, 0).toFixed(2)}</p>
+            </div>
+          </div>
+        </div>
+
+        {/* Budget Alert messages */}
+        {isBudgetCritical ? (
+          <div className="mt-4 flex items-center gap-2 text-xs text-rose-400 bg-rose-950/30 px-3 py-2 rounded-lg border border-rose-800/20">
+            <ShieldAlert size={14} />
+            <span>CRITICAL BUDGET ALERT: Monthly projected spend is exceeding $180. Please destroy unused test environments immediately.</span>
+          </div>
+        ) : isBudgetWarning ? (
+          <div className="mt-4 flex items-center gap-2 text-xs text-amber-400 bg-amber-950/30 px-3 py-2 rounded-lg border border-amber-800/20">
+            <ShieldAlert size={14} />
+            <span>WARNING: Monthly projected spend is exceeding $150 threshold limit.</span>
+          </div>
+        ) : null}
+
+        {/* Active Spend Breakdown Table and Emergency Nuke Button */}
+        {activeDeployments.length > 0 && (
+          <div className="mt-5 pt-4 border-t border-surface-border/50">
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-xs font-semibold text-slate-300">Active Resources Cost Breakdown</span>
+              {activeDeployments.some((d) => d.environment !== 'prod') && (
+                <button
+                  onClick={handleNuke}
+                  className="px-3 py-1.5 rounded-lg text-xs font-bold bg-rose-500 hover:bg-rose-600 active:bg-rose-700 text-white flex items-center gap-1.5 transition-all shadow-md shadow-rose-950/20 animate-pulse hover:animate-none"
+                >
+                  <ShieldAlert size={12} />
+                  Nuke All Dev/Staging
+                </button>
+              )}
+            </div>
+            
+            <div className="overflow-x-auto rounded-xl border border-surface-border bg-surface-card/40">
+              <table className="min-w-full divide-y divide-surface-border/40 text-xs">
+                <thead>
+                  <tr className="bg-surface/50 text-slate-400 font-semibold">
+                    <th className="px-4 py-2 text-left">Project</th>
+                    <th className="px-4 py-2 text-left">Environment</th>
+                    <th className="px-4 py-2 text-left">Resource Group</th>
+                    <th className="px-4 py-2 text-right">Daily Cost</th>
+                    <th className="px-4 py-2 text-right">Monthly Cost</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-surface-border/20 text-slate-300">
+                  {activeDeployments.map((dep) => (
+                    <tr key={dep.id} className="hover:bg-surface-border/10 transition-colors">
+                      <td className="px-4 py-2 font-medium text-white">
+                        <Link to={`/deployments/${dep.id}`} className="hover:text-brand-400 hover:underline">
+                          {dep.project_name}
+                        </Link>
+                      </td>
+                      <td className="px-4 py-2">{getEnvBadge(dep.environment)}</td>
+                      <td className="px-4 py-2 font-mono text-[11px] text-slate-400">{dep.resource_group_name}</td>
+                      <td className="px-4 py-2 text-right text-brand-400 font-mono">${dep.estimated_daily_cost_usd.toFixed(2)}</td>
+                      <td className="px-4 py-2 text-right text-brand-400 font-mono">${(dep.estimated_daily_cost_usd * 30).toFixed(2)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* ── Filters and Actions Header ───────────────────────────────────────── */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+        <div className="flex flex-1 items-center gap-3 max-w-md">
+          <div className="relative flex-1">
+            <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
+            <input
+              className="input pl-10"
+              placeholder="Search by project name..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+
+          <div className="relative shrink-0">
+            <select
+              className="input pr-8 py-2 bg-surface border border-surface-border text-xs text-slate-300"
+              value={envFilter}
+              onChange={(e) => setEnvFilter(e.target.value)}
+            >
+              <option value="all">All Envs</option>
+              <option value="dev">Dev</option>
+              <option value="staging">Staging</option>
+              <option value="prod">Prod</option>
+            </select>
+          </div>
+
+          <div className="relative shrink-0">
+            <select
+              className="input pr-8 py-2 bg-surface border border-surface-border text-xs text-slate-300"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+            >
+              <option value="all">All Status</option>
+              <option value="success">Success</option>
+              <option value="running">Running</option>
+              <option value="queued">Queued</option>
+              <option value="pending_approval">Pending Approval</option>
+              <option value="failed">Failed</option>
+              <option value="destroyed">Destroyed</option>
+            </select>
+          </div>
+        </div>
+
+        <Link to="/new-request" className="btn-primary shrink-0">
+          <PlusCircle size={16} />
+          New Deployment
+        </Link>
+      </div>
+
+      {/* ── Deployments Grid ─────────────────────────────────────────────────── */}
+      {loading ? (
+        <div className="flex flex-col items-center justify-center py-24 gap-3 text-slate-400">
+          <RefreshCw size={24} className="animate-spin text-brand-400" />
+          <p className="text-sm">Fetching deployments list...</p>
+        </div>
+      ) : filtered.length === 0 ? (
+        <div className="flex flex-col items-center justify-center py-20 bg-surface-card/30 rounded-2xl border border-surface-border border-dashed text-center">
+          <Server size={32} className="text-slate-600 mb-3" />
+          <h4 className="text-sm font-semibold text-white mb-1">No matching deployments</h4>
+          <p className="text-xs text-slate-500 max-w-xs mb-4">
+            Try adjusting your search query or filters, or launch a new request to spin up Azure resources.
+          </p>
+          <Link to="/new-request" className="btn-secondary py-2 px-4 text-xs font-semibold">
+            Create Request
+          </Link>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {filtered.map((deployment) => (
+            <div
+              key={deployment.id}
+              onClick={() => navigate(`/deployments/${deployment.id}`)}
+              className="group rounded-2xl border border-surface-border bg-surface-card p-5 hover:border-brand-500/30 hover:bg-brand-950/5 transition-all duration-300 cursor-pointer flex flex-col justify-between"
+            >
+              <div>
+                <div className="flex items-center justify-between gap-3 mb-3">
+                  {getEnvBadge(deployment.environment)}
+                  {getStatusBadge(deployment.status)}
+                </div>
+
+                <h3 className="text-base font-semibold text-white group-hover:text-brand-400 transition-colors">
+                  {deployment.project_name}
+                </h3>
+                
+                <p className="text-xs text-slate-500 font-mono mt-1 mb-4">
+                  RG: {deployment.resource_group_name}
+                </p>
+
+                <div className="space-y-2 border-t border-surface-border/50 pt-4">
+                  <div className="flex items-center justify-between text-xs text-slate-400">
+                    <span className="flex items-center gap-1.5">
+                      <Activity size={12} className="text-slate-500" /> Region
+                    </span>
+                    <span className="font-medium text-slate-200">{deployment.region}</span>
+                  </div>
+
+                  <div className="flex items-center justify-between text-xs text-slate-400">
+                    <span className="flex items-center gap-1.5">
+                      <Calendar size={12} className="text-slate-500" /> Expiry
+                    </span>
+                    <span className="font-medium text-slate-200">
+                      {deployment.expiry_date
+                        ? new Date(deployment.expiry_date).toLocaleDateString()
+                        : 'Never (Manual)'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between text-xs text-slate-400">
+                    <span className="flex items-center gap-1.5">
+                      <DollarSign size={12} className="text-slate-500" /> Est Cost
+                    </span>
+                    <span className="font-medium text-brand-400">${deployment.estimated_daily_cost_usd.toFixed(2)}/day</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1 text-xs font-semibold text-brand-400 mt-5 group-hover:gap-2 transition-all">
+                <span>View Telemetry & Logs</span>
+                <ArrowRight size={14} />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </Layout>
+  )
+}

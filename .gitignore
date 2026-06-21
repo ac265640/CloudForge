@@ -1,0 +1,69 @@
+# ── Environment / Secrets ────────────────────────────────────────────────────
+.env
+.env.*
+!.env.example        # Always keep the example template
+*.env.local
+*.secret
+secrets/
+
+# ── Terraform ────────────────────────────────────────────────────────────────
+**/.terraform/
+*.tfstate
+*.tfstate.backup
+*.tfstate.*.backup
+*.tfplan
+.terraform.lock.hcl
+crash.log
+crash.*.log
+# Keep terraform.tfvars templates but never real ones with secrets
+# (PoC tfvars is intentionally kept — it has no real secrets, only placeholders)
+
+# ── Python ───────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+venv/
+.venv/
+*.log
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+
+# ── Node / React ─────────────────────────────────────────────────────────────
+node_modules/
+frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
+.next/
+.nuxt/
+
+# ── Docker ───────────────────────────────────────────────────────────────────
+*.dockerignore
+
+# ── macOS ────────────────────────────────────────────────────────────────────
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# ── IDE / Editor ─────────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*.sublime-project
+*.sublime-workspace
+
+# ── Misc ─────────────────────────────────────────────────────────────────────
+*.bak
+*.tmp
+*.orig
