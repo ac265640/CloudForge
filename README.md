@@ -9,7 +9,7 @@
 
 # ☁️ CloudForge
 
-**Self-Service Azure Infrastructure Platform**
+**Self-Service Azure Infrastructure  Platform**
 
 *Provision, manage, and decommission Azure resources through a polished portal — no cloud expertise required.*
 
