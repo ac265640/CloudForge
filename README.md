@@ -19,6 +19,15 @@
 
 ---
 
+## 🎬 Demo Video
+
+> **Watch CloudForge in action** — AI-powered form filling, real-time Terraform deployment, and the full portal walkthrough.
+
+[![CloudForge Demo](https://img.shields.io/badge/Watch%20Demo-Loom-625DF5?style=for-the-badge&logo=loom&logoColor=white)](https://www.loom.com/share/67a676ca459748f0b7877005fb2af192)
+
+---
+
+
 ## 📌 What Is CloudForge?
 
 CloudForge is an **internal developer platform** that lets teams provision and manage Azure infrastructure through a clean self-service web portal — without needing to write Terraform or touch the Azure portal directly.

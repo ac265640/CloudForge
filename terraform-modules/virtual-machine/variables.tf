@@ -18,7 +18,7 @@ variable "os_type" {
 
 variable "size" {
   type        = string
-  default     = "Standard_B2s"
+  default     = "Standard_B2ms"
   description = "VM SKU size"
 }
 

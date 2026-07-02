@@ -5,12 +5,14 @@ import {
   Zap,
   Server,
   Activity,
+  ScanSearch,
 } from 'lucide-react'
 
 const links = [
-  { to: '/',           label: 'Home',         icon: Zap },
-  { to: '/dashboard',  label: 'Dashboard',    icon: LayoutDashboard },
-  { to: '/new-request',label: 'New Request',  icon: PlusCircle },
+  { to: '/',                      label: 'Home',              icon: Zap },
+  { to: '/dashboard',             label: 'Dashboard',         icon: LayoutDashboard },
+  { to: '/new-request',           label: 'New Request',       icon: PlusCircle },
+  { to: '/resource-group-analyzer', label: 'RG Analyzer',    icon: ScanSearch },
 ]
 
 export default function Sidebar() {

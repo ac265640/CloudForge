@@ -38,9 +38,11 @@ def create_tar_archive(deployment_id: str, files: dict[str, str]) -> bytes:
             tarinfo.size = len(content_bytes)
             tar.addfile(tarinfo, io.BytesIO(content_bytes))
         
-        # Add the local terraform-modules directory inside the archive at /workspace/terraform-modules
         import os
         modules_path = "/app/terraform-modules"
+        if not os.path.exists(modules_path):
+            # Fallback for running locally on host
+            modules_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "terraform-modules"))
         if os.path.exists(modules_path):
             tar.add(modules_path, arcname="terraform-modules")
         else:
@@ -80,8 +82,35 @@ async def process_deployment(deployment_id: str, action: str = "apply"):
         db.close()
         return
 
+    # ── Region-aware SKU substitution ──────────────────────────────────────────
+    # Some SKUs have capacity restrictions in certain regions. Automatically
+    # substitute with an equivalent available SKU to avoid 409 SkuNotAvailable.
+    SKU_SUBSTITUTIONS: dict[str, str] = {
+        # Standard_B2s is capacity-restricted in centralindia; use B2ms instead
+        "Standard_B2s": "Standard_B2ms",
+    }
+
     # Reconstruct request schema to regenerate files
     try:
+        vm_config_raw = req.virtual_machine_config
+        if vm_config_raw and "size" in vm_config_raw:
+            original_sku = vm_config_raw["size"]
+            replaced_sku = SKU_SUBSTITUTIONS.get(original_sku)
+            if replaced_sku:
+                logger.warning(
+                    f"SKU substitution: {original_sku} → {replaced_sku} "
+                    f"(region: {req.region}). Updating request record."
+                )
+                vm_config_raw = {**vm_config_raw, "size": replaced_sku}
+                # Persist the substitution so future retries also use the new SKU
+                from sqlalchemy.orm.attributes import flag_modified
+                req.virtual_machine_config = vm_config_raw
+                flag_modified(req, "virtual_machine_config")
+                db2 = next(get_db())
+                db2.merge(req)
+                db2.commit()
+                db2.close()
+
         schema = CreateRequestSchema(
             project_name=req.project_name,
             environment=req.environment,
@@ -89,8 +118,8 @@ async def process_deployment(deployment_id: str, action: str = "apply"):
             resource_group_name=req.resource_group_name,
             user_id=req.user_id,
             virtual_machine_config=(
-                VirtualMachineConfig(**req.virtual_machine_config)
-                if req.virtual_machine_config else None
+                VirtualMachineConfig(**vm_config_raw)
+                if vm_config_raw else None
             ),
             storage_account_config=(
                 StorageAccountConfig(**req.storage_account_config)
@@ -147,8 +176,6 @@ async def process_deployment(deployment_id: str, action: str = "apply"):
                 "echo '===OUTPUTS_END==='"
             )
 
-        docker_client = docker.from_env()
-
         # Pass Azure SP credentials for Terraform azurerm provider authentication
         container_env = {
             "ARM_CLIENT_ID": settings.arm_client_id or settings.azure_client_id,
@@ -157,53 +184,146 @@ async def process_deployment(deployment_id: str, action: str = "apply"):
             "ARM_SUBSCRIPTION_ID": settings.arm_subscription_id or settings.azure_subscription_id,
         }
 
-        logger.info("Creating terraform-worker container...")
-        container = docker_client.containers.create(
-            image="terraform-worker:latest",
-            command=["/bin/bash", "-c", cmd],
-            environment=container_env,
-            working_dir=f"/workspace/deployments/{deployment_id}",
-            detach=True,
-        )
+        # Try using Docker daemon first
+        use_docker = False
+        try:
+            docker_client = docker.from_env()
+            docker_client.ping()
+            use_docker = True
+        except Exception as docker_err:
+            logger.warning(f"Docker daemon not available: {docker_err}. Falling back to local subprocess Terraform execution.")
 
-        # Inject tar archive files into /workspace
-        logger.info("Injecting terraform configuration...")
-        tar_data = create_tar_archive(deployment_id, tf_files)
-        container.put_archive("/workspace", tar_data)
+        if use_docker:
+            logger.info("Creating terraform-worker container...")
+            container = docker_client.containers.create(
+                image="terraform-worker:latest",
+                command=["/bin/bash", "-c", cmd],
+                environment=container_env,
+                working_dir=f"/workspace/deployments/{deployment_id}",
+                detach=True,
+            )
 
-        # Start execution
-        logger.info("Starting container execution...")
-        container.start()
+            # Inject tar archive files into /workspace
+            logger.info("Injecting terraform configuration...")
+            tar_data = create_tar_archive(deployment_id, tf_files)
+            container.put_archive("/workspace", tar_data)
 
-        # Stream stdout/stderr logs and commit increments to database
-        logs_stream = container.logs(stream=True, follow=True)
-        for chunk in logs_stream:
-            chunk_str = chunk.decode("utf-8", errors="replace")
-            accumulated_logs += chunk_str
+            # Start execution
+            logger.info("Starting container execution...")
+            container.start()
 
-            # Update DB with clean stream logs
-            db_logs = SessionLocal()
-            try:
-                clean_logs = accumulated_logs
-                if "===OUTPUTS_START===" in clean_logs:
-                    clean_logs = clean_logs.split("===OUTPUTS_START===")[0]
-                
-                db_logs.query(Deployment).filter(Deployment.id == deployment_id).update({
-                    "terraform_logs": clean_logs.strip()
-                })
-                db_logs.commit()
-            except Exception as e:
-                logger.error(f"Failed to update logs: {e}")
-            finally:
-                db_logs.close()
+            # Stream stdout/stderr logs and commit increments to database
+            logs_stream = container.logs(stream=True, follow=True)
+            for chunk in logs_stream:
+                chunk_str = chunk.decode("utf-8", errors="replace")
+                accumulated_logs += chunk_str
 
-        # Wait for completion
-        wait_result = container.wait()
-        exit_code = wait_result.get("StatusCode", 0)
-        logger.info(f"Container exited with status code {exit_code}")
+                # Update DB with clean stream logs
+                db_logs = SessionLocal()
+                try:
+                    clean_logs = accumulated_logs
+                    if "===OUTPUTS_START===" in clean_logs:
+                        clean_logs = clean_logs.split("===OUTPUTS_START===")[0]
+                    
+                    db_logs.query(Deployment).filter(Deployment.id == deployment_id).update({
+                        "terraform_logs": clean_logs.strip()
+                    })
+                    db_logs.commit()
+                except Exception as e:
+                    logger.error(f"Failed to update logs: {e}")
+                finally:
+                    db_logs.close()
+
+            # Wait for completion
+            wait_result = container.wait()
+            exit_code = wait_result.get("StatusCode", 0)
+            logger.info(f"Container exited with status code {exit_code}")
+        else:
+            # Subprocess execution fallback
+            import os
+            import subprocess
+            import shutil
+
+            logger.info("Running Terraform locally via subprocess...")
+            workspace_dir = f"/tmp/deployments/{deployment_id}"
+            os.makedirs(workspace_dir, exist_ok=True)
+
+            # Write generated files
+            for filename, content in tf_files.items():
+                file_path = os.path.join(workspace_dir, filename)
+                os.makedirs(os.path.dirname(file_path), exist_ok=True)
+                with open(file_path, "w") as f:
+                    f.write(content)
+
+            # Setup modules directory symlink
+            modules_path = "/app/terraform-modules"
+            if not os.path.exists(modules_path):
+                # Fallback for running locally on host
+                modules_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "terraform-modules"))
+            
+            tmp_modules = "/tmp/terraform-modules"
+            if not os.path.exists(tmp_modules) and os.path.exists(modules_path):
+                try:
+                    os.symlink(modules_path, tmp_modules)
+                    logger.info(f"Created symlink: {tmp_modules} -> {modules_path}")
+                except Exception as e:
+                    logger.warning(f"Failed to create symlink: {e}")
+
+            # Define the command sequence for subprocess
+            sub_cmd = "terraform init -no-color && terraform apply -auto-approve -no-color"
+            if action == "destroy":
+                sub_cmd = "terraform init -no-color && terraform destroy -auto-approve -no-color"
+
+            logger.info(f"Executing: {sub_cmd} in {workspace_dir}")
+            env = {**os.environ, **container_env}
+            process = await asyncio.create_subprocess_shell(
+                sub_cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                cwd=workspace_dir,
+                env=env
+            )
+
+            # Read stdout/stderr line by line in real-time
+            while True:
+                line = await process.stdout.readline()
+                if not line:
+                    break
+                chunk_str = line.decode("utf-8", errors="replace")
+                accumulated_logs += chunk_str
+
+                # Update DB with logs in real-time
+                db_logs = SessionLocal()
+                try:
+                    db_logs.query(Deployment).filter(Deployment.id == deployment_id).update({
+                        "terraform_logs": accumulated_logs.strip()
+                    })
+                    db_logs.commit()
+                except Exception as e:
+                    logger.error(f"Failed to update logs: {e}")
+                finally:
+                    db_logs.close()
+
+            exit_code = await process.wait()
+            logger.info(f"Subprocess exited with code {exit_code}")
+
+            # Fetch output JSON on success (if not a destroy action)
+            if exit_code == 0 and action != "destroy":
+                output_proc = await asyncio.create_subprocess_shell(
+                    "terraform output -json",
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    cwd=workspace_dir,
+                    env=env
+                )
+                stdout, _ = await output_proc.communicate()
+                outputs_str = stdout.decode("utf-8", errors="replace").strip()
+                accumulated_logs += f"\n===OUTPUTS_START===\n{outputs_str}\n===OUTPUTS_END==="
+            elif exit_code == 0 and action == "destroy":
+                accumulated_logs += f"\n===OUTPUTS_START===\n{{}}\n===OUTPUTS_END==="
 
     except Exception as e:
-        logger.error(f"Docker execution error: {e}")
+        logger.error(f"Execution error: {e}")
         accumulated_logs += f"\n[ERROR] Runner execution exception: {str(e)}"
     finally:
         if container:

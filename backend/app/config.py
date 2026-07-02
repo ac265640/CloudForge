@@ -22,14 +22,6 @@ class Settings(BaseSettings):
     terraform_state_container: str = Field(default="tfstate", env="TERRAFORM_STATE_CONTAINER")
     terraform_state_access_key: str = Field(default="", env="TERRAFORM_STATE_ACCESS_KEY")
 
-    # GitHub
-    github_token: str = Field(default="", env="GITHUB_TOKEN")
-    github_org: str = Field(default="", env="GITHUB_ORG")
-    github_repo: str = Field(default="infra-platform-configs", env="GITHUB_REPO")
-
-    # Anthropic Claude API
-    anthropic_api_key: str = Field(default="", env="ANTHROPIC_API_KEY")
-
     # Google Gemini API Keys
     google_api_key: str = Field(default="", env="GOOGLE_API_KEY")
     google_api_key_secondary: str = Field(default="", env="GOOGLE_API_KEY_SECONDARY")

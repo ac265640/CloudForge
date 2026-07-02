@@ -41,6 +41,9 @@ class InfraRequest(Base):
     # Natural language original input (before AI parsed it into form fields)
     natural_language_input: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
+    # Reused resource references
+    existing_resources: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+
     # Status: draft / submitted / processing / completed / failed
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft")
 

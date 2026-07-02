@@ -22,6 +22,8 @@ from app.services.form_parser import parse_form_to_tfvars, estimate_daily_cost
 from app.services.terraform_generator import generate_all
 from app.services.github_service import commit_terraform_files
 from app.dependencies import get_current_user
+from app.services.naming_engine import naming_engine
+from app.models.optimization import ResourceNameRegistry
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/requests", tags=["requests"])
@@ -71,15 +73,61 @@ async def create_request(
         expiry_date=payload.expiry_date,
         notes=payload.notes,
         natural_language_input=payload.natural_language_input,
+        existing_resources=payload.existing_resources,
         status="submitted",
     )
     db.add(infra_request)
     db.flush()  # Get the ID without committing
 
-    # ── 2. Generate Terraform ─────────────────────────────────────────────
+    # ── 2. Resolve names and register them ────────────────────────────────
+    requested_resources = []
+    if payload.virtual_machine_config:
+        requested_resources.append("virtual_machine")
+    if payload.storage_account_config:
+        requested_resources.append("storage_account")
+    if payload.virtual_network_config:
+        requested_resources.append("virtual_network")
+    if payload.private_endpoint_config:
+        requested_resources.append("private_endpoint")
+
+    resolved_names = naming_engine.generate_all_names(
+        project_name=payload.project_name,
+        environment=payload.environment,
+        region=payload.region,
+        resources_requested=requested_resources,
+        db=db
+    )
+
+    # Persist resolved names to registry
+    for r_type, final_name in resolved_names.items():
+        user_provided = None
+        if r_type == "virtual_machine" and payload.virtual_machine_config:
+            user_provided = payload.virtual_machine_config.vm_name
+        elif r_type == "storage_account" and payload.storage_account_config:
+            user_provided = payload.storage_account_config.storage_account_name
+        elif r_type == "virtual_network" and payload.virtual_network_config:
+            user_provided = payload.virtual_network_config.vnet_name
+        elif r_type == "private_endpoint" and payload.private_endpoint_config:
+            user_provided = payload.private_endpoint_config.private_endpoint_name
+        elif r_type == "resource_group":
+            user_provided = payload.resource_group_name
+
+        final_val = user_provided if user_provided else final_name
+        resolved_names[r_type] = final_val
+
+        db.add(ResourceNameRegistry(
+            request_id=request_id,
+            resource_type=r_type,
+            generated_name=final_name,
+            user_provided_name=user_provided,
+            final_name=final_val
+        ))
+    db.flush()
+
+    # ── 3. Generate Terraform ─────────────────────────────────────────────
     deployment_id = str(uuid.uuid4())
-    tfvars = parse_form_to_tfvars(payload)
-    tf_files = generate_all(deployment_id, tfvars)
+    tfvars = parse_form_to_tfvars(payload, resolved_names)
+    tf_files = generate_all(deployment_id, tfvars, payload.existing_resources)
     daily_cost = estimate_daily_cost(payload)
 
     # ── 3. Commit to GitHub ───────────────────────────────────────────────
@@ -204,7 +252,11 @@ async def get_terraform_preview(
             if req.private_endpoint_config else None
         ),
     )
-    tfvars = parse_form_to_tfvars(schema)
+    # Query resolved names from DB
+    registry_records = db.query(ResourceNameRegistry).filter_by(request_id=request_id).all()
+    resolved_names = {r.resource_type: r.final_name for r in registry_records}
+
+    tfvars = parse_form_to_tfvars(schema, resolved_names)
     # Use request_id as placeholder deployment_id for preview
     tf_files = generate_all(f"preview-{request_id[:8]}", tfvars)
     return {"files": tf_files, "tfvars": tfvars}

@@ -17,10 +17,23 @@ FROM python:3.12-slim AS runtime
 
 WORKDIR /app
 
-# Only runtime lib needed for psycopg2
+# Only runtime lib needed for psycopg2 + git, curl, unzip (for terraform)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq5 \
+    curl \
+    unzip \
+    ca-certificates \
+    git \
     && rm -rf /var/lib/apt/lists/*
+
+# Install Terraform
+ENV TERRAFORM_VERSION=1.8.4
+RUN curl -fsSL "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip" -o /tmp/terraform.zip \
+    && unzip /tmp/terraform.zip -d /usr/local/bin \
+    && rm /tmp/terraform.zip
+
+# Install Azure CLI
+RUN curl -sL https://aka.ms/InstallAzureCLIDeb | bash
 
 # Copy installed packages from builder
 COPY --from=builder /root/.local /root/.local

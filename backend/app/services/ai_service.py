@@ -1,11 +1,10 @@
 """
-AI Service — wraps the Google Gemini API (primary with failover support) and Anthropic Claude API (fallback).
+AI Service — wraps the Google Gemini API (primary with secondary key failover).
 
 Rules:
-- Prefers Gemini if GOOGLE_API_KEY / GOOGLE_API_KEY_SECONDARY is configured.
-- Implements automatic failover: if primary key fails, it automatically retries with secondary key.
-- Gracefully falls back to Claude if both Gemini keys fail or are missing.
-- Gracefully degrades to local mock parsing/receipts if all fail.
+- Prefers Gemini primary key (GOOGLE_API_KEY).
+- Automatically fails over to GOOGLE_API_KEY_SECONDARY if primary fails.
+- Gracefully degrades to local mock if both keys are unavailable.
 """
 import json
 import logging
@@ -16,29 +15,12 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
-# Lazy import so missing key doesn't crash startup
-_claude_client = None
-
-
-def _get_claude_client():
-    global _claude_client
-    if _claude_client is None:
-        if not settings.anthropic_api_key:
-            return None
-        try:
-            import anthropic
-            _claude_client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
-        except Exception as e:
-            logger.warning(f"Could not initialise Anthropic client: {e}")
-            return None
-    return _claude_client
-
 
 # ── Helper for Failover API Calls ────────────────────────────────────────────
 
 async def _call_gemini_api(system_prompt: str, content: str, response_json: bool = False) -> str:
     """
-    Calls Google Gemini 1.5 Flash generateContent endpoint.
+    Calls Google Gemini 2.5 Flash generateContent endpoint.
     Automatically fails over to GOOGLE_API_KEY_SECONDARY if GOOGLE_API_KEY fails.
     """
     keys_to_try = []
@@ -53,9 +35,9 @@ async def _call_gemini_api(system_prompt: str, content: str, response_json: bool
     last_error = None
     for key, key_type in keys_to_try:
         try:
-            logger.info(f"Attempting to call Gemini API using {key_type} key...")
+            logger.info(f"Attempting Gemini API call using {key_type} key...")
             url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={key}"
-            
+
             payload = {
                 "systemInstruction": {
                     "parts": [{"text": system_prompt}]
@@ -64,25 +46,25 @@ async def _call_gemini_api(system_prompt: str, content: str, response_json: bool
                     {"parts": [{"text": content}]}
                 ]
             }
-            
+
             if response_json:
                 payload["generationConfig"] = {
                     "responseMimeType": "application/json"
                 }
 
-            async with httpx.AsyncClient(timeout=15.0) as client:
+            async with httpx.AsyncClient(timeout=30.0) as client:
                 res = await client.post(url, json=payload)
                 res.raise_for_status()
                 res_json = res.json()
-                
+
                 generated_text = res_json["candidates"][0]["content"]["parts"][0]["text"].strip()
-                logger.info(f"Successfully called Gemini API using {key_type} key.")
+                logger.info(f"Gemini API succeeded using {key_type} key.")
                 return generated_text
         except Exception as e:
-            logger.warning(f"Gemini API call failed with {key_type} key: {e}")
+            logger.warning(f"Gemini API failed with {key_type} key: {e}")
             last_error = e
 
-    raise last_error or RuntimeError("Gemini API call failed across all configured keys.")
+    raise last_error or RuntimeError("Gemini API failed across all configured keys.")
 
 
 # ── Natural Language → Form Fields ───────────────────────────────────────────
@@ -128,54 +110,34 @@ Return ONLY the JSON object, no explanation."""
 
 async def parse_natural_language(text: str) -> dict:
     """
-    Call Gemini (or Claude as fallback) to parse plain English into structured form fields.
-    Falls back to a default skeleton if both are unavailable.
+    Call Gemini to parse plain English into structured form fields.
+    Falls back to an empty form skeleton if Gemini is unavailable.
     """
-    # ── 1. Try Gemini API (Primary/Secondary Failover) ───────────────────────
     if settings.google_api_key or settings.google_api_key_secondary:
         try:
-            raw_text = await _call_gemini_api(PARSE_SYSTEM_PROMPT, f"User description of resources: {text}", response_json=True)
+            raw_text = await _call_gemini_api(
+                PARSE_SYSTEM_PROMPT,
+                f"User description of resources: {text}",
+                response_json=True
+            )
             parsed = json.loads(raw_text)
             parsed["_fallback"] = False
             return parsed
         except Exception as e:
-            logger.error(f"Gemini parsing failover stack failed: {e}")
+            logger.error(f"Gemini natural language parsing failed: {e}")
 
-    # ── 2. Try Claude API (Fallback) ─────────────────────────────────────────
-    claude_client = _get_claude_client()
-    if claude_client is not None:
-        try:
-            logger.info("Calling Claude API as fallback to parse natural language...")
-            message = claude_client.messages.create(
-                model="claude-sonnet-4-6",
-                max_tokens=1024,
-                system=PARSE_SYSTEM_PROMPT,
-                messages=[{"role": "user", "content": text}],
-            )
-            raw = message.content[0].text.strip()
-            if raw.startswith("```"):
-                raw = raw.split("```")[1]
-                if raw.startswith("json"):
-                    raw = raw[4:]
-            parsed = json.loads(raw)
-            parsed["_fallback"] = False
-            logger.info("Successfully parsed natural language using Claude API fallback.")
-            return parsed
-        except Exception as e:
-            logger.error(f"Claude fallback parsing failed: {e}")
-
-    logger.warning("All AI models unavailable — returning empty form skeleton")
+    logger.warning("Gemini unavailable — returning empty form skeleton")
     return _fallback_parse(text)
 
 
 def _fallback_parse(text: str) -> dict:
-    """Minimal fallback when AI is unavailable."""
+    """Minimal fallback when Gemini is unavailable."""
     return {
         "project_name": "",
         "environment": "dev",
         "region": "centralindia",
         "resource_group_name": "",
-        "virtual_machine": {"enabled": False, "os_type": "Linux", "size": "Standard_B2s", "admin_username": "azureuser"},
+        "virtual_machine": {"enabled": False, "os_type": "Linux", "size": "Standard_B2ms", "admin_username": "azureuser"},
         "storage_account": {"enabled": False, "account_tier": "Standard", "replication_type": "LRS"},
         "virtual_network": {"enabled": False, "address_space": "10.0.0.0/16", "subnet_name": "default", "subnet_prefix": "10.0.1.0/24"},
         "private_endpoint": {"enabled": False, "target_resource": "storage", "subresource_names": ["blob"]},
@@ -206,29 +168,11 @@ async def generate_receipt(terraform_output: dict, expiry_date: Optional[str] = 
     if expiry_date:
         content += f"\n\nAuto-destroy scheduled for: {expiry_date}"
 
-    # ── 1. Try Gemini API (Primary/Secondary Failover) ───────────────────────
     if settings.google_api_key or settings.google_api_key_secondary:
         try:
-            receipt_text = await _call_gemini_api(RECEIPT_SYSTEM_PROMPT, content, response_json=False)
-            return receipt_text
+            return await _call_gemini_api(RECEIPT_SYSTEM_PROMPT, content, response_json=False)
         except Exception as e:
-            logger.error(f"Gemini receipt generation failover stack failed: {e}")
-
-    # ── 2. Try Claude API (Fallback) ─────────────────────────────────────────
-    claude_client = _get_claude_client()
-    if claude_client is not None:
-        try:
-            logger.info("Calling Claude API as fallback to generate receipt...")
-            message = claude_client.messages.create(
-                model="claude-sonnet-4-6",
-                max_tokens=512,
-                system=RECEIPT_SYSTEM_PROMPT,
-                messages=[{"role": "user", "content": content}],
-            )
-            logger.info("Successfully generated receipt using Claude API fallback.")
-            return message.content[0].text.strip()
-        except Exception as e:
-            logger.error(f"Claude fallback receipt generation failed: {e}")
+            logger.error(f"Gemini receipt generation failed: {e}")
 
     return _fallback_receipt(terraform_output)
 

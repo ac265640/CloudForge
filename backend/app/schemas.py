@@ -13,24 +13,29 @@ import re
 
 class VirtualMachineConfig(BaseModel):
     os_type: str = Field(default="Linux", description="Linux or Windows")
-    size: str = Field(default="Standard_B2s", description="Azure VM SKU")
+    size: str = Field(default="Standard_B2ms", description="Azure VM SKU")
     admin_username: str = Field(default="azureuser", min_length=1, max_length=32)
+    vm_name: Optional[str] = Field(default=None, description="Custom VM resource name")
 
 
 class StorageAccountConfig(BaseModel):
     account_tier: str = Field(default="Standard", description="Standard or Premium")
     replication_type: str = Field(default="LRS", description="LRS, GRS, ZRS")
+    storage_account_name: Optional[str] = Field(default=None, description="Custom Storage Account name")
 
 
 class VirtualNetworkConfig(BaseModel):
     address_space: str = Field(default="10.0.0.0/16")
     subnet_name: str = Field(default="default")
     subnet_prefix: str = Field(default="10.0.1.0/24")
+    vnet_name: Optional[str] = Field(default=None, description="Custom Virtual Network name")
 
 
 class PrivateEndpointConfig(BaseModel):
     target_resource: str = Field(description="Which resource to connect: storage | sql")
     subresource_names: list[str] = Field(default=["blob"])
+    private_endpoint_name: Optional[str] = Field(default=None, description="Custom Private Endpoint name")
+
 
 
 # ── Request schemas ───────────────────────────────────────────────────────────
@@ -50,6 +55,7 @@ class CreateRequestSchema(BaseModel):
     expiry_date: Optional[datetime] = None
     notes: Optional[str] = Field(default=None, max_length=1000)
     natural_language_input: Optional[str] = None
+    existing_resources: Optional[dict] = Field(default=None, description="Reused resource references")
 
     # Hardcoded for Phase 2 — replaced by JWT user context in Phase 5
     user_id: str = Field(default="dev-user-001")

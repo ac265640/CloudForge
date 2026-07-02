@@ -4,6 +4,7 @@ import Home from './pages/Home'
 import Dashboard from './pages/Dashboard'
 import NewRequest from './pages/NewRequest'
 import DeploymentDetail from './pages/DeploymentDetail'
+import ResourceGroupAnalyzer from './pages/ResourceGroupAnalyzer'
 import ProtectedRoute from './components/ProtectedRoute'
 
 export default function App() {
@@ -40,6 +41,11 @@ export default function App() {
         <Route path="/deployments/:id"          element={
           <ProtectedRoute>
             <DeploymentDetail />
+          </ProtectedRoute>
+        } />
+        <Route path="/resource-group-analyzer"  element={
+          <ProtectedRoute>
+            <ResourceGroupAnalyzer />
           </ProtectedRoute>
         } />
         {/* Catch-all → Home */}

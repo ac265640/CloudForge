@@ -29,7 +29,7 @@ resource "azurerm_storage_account" "this" {
 
   # Security hardening
   min_tls_version                 = "TLS1_2"
-  https_traffic_only_enabled      = true
+  enable_https_traffic_only       = true
   allow_nested_items_to_be_public = false
 
   tags = local.common_tags

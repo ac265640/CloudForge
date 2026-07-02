@@ -3,11 +3,12 @@ Main FastAPI application entry point.
 
 Startup sequence:
 1. Load settings from .env
-2. Create all database tables (idempotent — safe to run every boot)
-3. Mount all API routers
-4. Expose health-check endpoint
+2. Start health-check endpoint immediately (non-blocking)
+3. Create all database tables in background thread (idempotent)
+4. Mount all API routers
 """
 import logging
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -20,39 +21,65 @@ from app.database import engine, Base
 import app.models  # noqa: F401
 
 from app.routers import auth, requests, deployments, approvals, ai, tfvars
+from app.routers import optimization
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# Track DB readiness
+_db_ready = False
+
+
+def _init_db_background():
+    """Run DB migrations in a background thread so startup doesn't block."""
+    global _db_ready
+    import time
+    for attempt in range(10):
+        try:
+            logger.info(f"DB init attempt {attempt + 1}/10…")
+            Base.metadata.create_all(bind=engine)
+            logger.info("Database tables created/verified.")
+
+            # Seed dev user
+            try:
+                from app.database import SessionLocal
+                from app.models.user import User
+                db = SessionLocal()
+                if not db.query(User).filter(User.id == "dev-user-001").first():
+                    dev_user = User(
+                        id="dev-user-001",
+                        azure_oid="dev-oid-001",
+                        email="dev@infraplatform.local",
+                        display_name="Dev User",
+                        role="user",
+                    )
+                    db.add(dev_user)
+                    db.commit()
+                    logger.info("Seeded dev user (dev-user-001)")
+                db.close()
+            except Exception as seed_err:
+                logger.warning(f"Dev user seed skipped: {seed_err}")
+
+            _db_ready = True
+            return
+        except Exception as e:
+            logger.warning(f"DB init attempt {attempt + 1} failed: {e}")
+            time.sleep(10)  # Wait 10s between retries
+
+    logger.error("DB init failed after 10 attempts — app continues without DB migration.")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """
     Application lifespan handler.
-    On startup: create DB tables if they don't exist yet.
+    On startup: launch DB init in a background thread so the app can
+    serve health-checks immediately while DB connection is being established.
     """
-    logger.info("Starting up — creating database tables if needed…")
-    Base.metadata.create_all(bind=engine)
-    logger.info("Database tables ready.")
-    # ── Seed a dev user for Phase 2 (pre-auth) ───────────────────────────
-    try:
-        from app.database import SessionLocal
-        from app.models.user import User
-        db = SessionLocal()
-        if not db.query(User).filter(User.id == "dev-user-001").first():
-            dev_user = User(
-                id="dev-user-001",
-                azure_oid="dev-oid-001",
-                email="dev@infraplatform.local",
-                display_name="Dev User",
-                role="user",
-            )
-            db.add(dev_user)
-            db.commit()
-            logger.info("Seeded dev user (dev-user-001)")
-        db.close()
-    except Exception as e:
-        logger.warning(f"Dev user seed skipped: {e}")
+    logger.info("Starting up — launching DB init in background thread…")
+    db_thread = threading.Thread(target=_init_db_background, daemon=True)
+    db_thread.start()
+    logger.info("App startup complete — health endpoint is live.")
     yield
     logger.info("Shutting down.")
 
@@ -86,6 +113,7 @@ app.include_router(deployments.router)
 app.include_router(approvals.router)
 app.include_router(ai.router)
 app.include_router(tfvars.router)
+app.include_router(optimization.router)
 
 
 # ── Health check ──────────────────────────────────────────────────────────────
